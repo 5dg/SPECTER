@@ -8,7 +8,11 @@ import re
 from collections import Counter
 from typing import Any
 
-URL_PATTERN = re.compile(rb"https?://[^\s\x00\"']+", re.IGNORECASE)
+MAX_IOCS = 100
+MAX_IOC_LENGTH = 2048
+URL_PATTERN = re.compile(
+    rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{1,2048}", re.IGNORECASE
+)
 IP_PATTERN = re.compile(rb"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])")
 
 
@@ -47,18 +51,22 @@ def analyze_static_bytes(data: bytes, filename: str) -> dict[str, Any]:
 
 
 def _extract_iocs(data: bytes) -> list[dict[str, str]]:
-    urls = [{"type": "url", "value": match.decode("latin-1")} for match in URL_PATTERN.findall(data)]
-    ips = [{"type": "ip", "value": match.decode("ascii")} for match in IP_PATTERN.findall(data)]
-    return _dedupe_iocs(urls + ips)
-
-
-def _dedupe_iocs(iocs: list[dict[str, str]]) -> list[dict[str, str]]:
+    iocs: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    return [
-        item
-        for item in iocs
-        if not ((key := (item["type"], item["value"])) in seen or seen.add(key))
-    ]
+    for ioc_type, pattern, encoding in (
+        ("url", URL_PATTERN, "latin-1"),
+        ("ip", IP_PATTERN, "ascii"),
+    ):
+        for match in pattern.finditer(data):
+            value = match.group(0)[:MAX_IOC_LENGTH].decode(encoding)
+            key = (ioc_type, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            iocs.append({"type": ioc_type, "value": value})
+            if len(iocs) >= MAX_IOCS:
+                return iocs
+    return iocs
 
 
 def _entropy(data: bytes) -> float:

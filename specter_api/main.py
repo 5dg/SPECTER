@@ -13,7 +13,12 @@ app = FastAPI(
     description="A non-executing static artifact-triage and threat-intelligence API.",
 )
 MAX_SAMPLE_BYTES = 5 * 1024 * 1024
+MAX_ANALYSES = 100
 analyses: list[dict] = []
+
+
+def _trim_analysis_history() -> None:
+    del analyses[MAX_ANALYSES:]
 
 
 @app.get("/api/health")
@@ -30,25 +35,35 @@ def health() -> dict[str, str | bool]:
 
 @app.post("/api/analyze", status_code=status.HTTP_201_CREATED)
 async def analyze(request: Request) -> dict:
-    content_length = int(request.headers.get("content-length", "0"))
-    if content_length > MAX_SAMPLE_BYTES:
+    raw_content_length = request.headers.get("content-length")
+    try:
+        content_length = int(raw_content_length) if raw_content_length is not None else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length header.") from None
+    if content_length is not None and (content_length < 0 or content_length > MAX_SAMPLE_BYTES):
         raise HTTPException(status_code=413, detail="Sample exceeds the 5 MiB static-analysis limit.")
-    data = await request.body()
+
+    buffer = bytearray()
+    async for chunk in request.stream():
+        if len(buffer) + len(chunk) > MAX_SAMPLE_BYTES:
+            raise HTTPException(status_code=413, detail="Sample exceeds the 5 MiB static-analysis limit.")
+        buffer.extend(chunk)
+    data = bytes(buffer)
     if not data:
         raise HTTPException(status_code=422, detail="A non-empty raw sample body is required.")
-    if len(data) > MAX_SAMPLE_BYTES:
-        raise HTTPException(status_code=413, detail="Sample exceeds the 5 MiB static-analysis limit.")
 
     filename = request.headers.get("x-specter-filename", "unnamed-artifact")
     analysis = analyze_static_bytes(data, filename=filename[:255])
     analysis["id"] = str(uuid4())
     analysis["analyzed_at"] = datetime.now(UTC).isoformat()
     analyses.insert(0, analysis)
+    _trim_analysis_history()
     return analysis
 
 
 @app.get("/api/analyses")
 def list_analyses() -> dict:
+    _trim_analysis_history()
     return {
         "total": len(analyses),
         "items": analyses,
@@ -62,6 +77,7 @@ def list_analyses() -> dict:
 
 @app.get("/api/reports/latest")
 def latest_report() -> dict:
+    _trim_analysis_history()
     priority_analysis = max(analyses, key=lambda item: item["risk_score"], default=None)
     return {
         "total_analyses": len(analyses),

@@ -21,7 +21,9 @@ It is intended for authorized defensive research, training data, malware-triage 
 - Deterministic risk scoring and severity classification
 - Static MITRE mapping for PowerShell indicators (`T1059.001`)
 - Newest-first analysis history and a priority report
-- Strict 5 MiB raw-body limit; uploaded bytes are discarded immediately after analysis
+- Strict streaming 5 MiB raw-body limit; uploaded bytes are discarded immediately after analysis
+- IOC output capped at 100 unique values with a 2,048-character maximum per value
+- In-memory analysis history capped at 100 metadata-only records
 - OpenAPI documentation, automated tests, locked dependencies, wheel packaging, Docker configuration, and CI
 
 ## What SPECTER does not do
@@ -55,6 +57,8 @@ History and priority-report API
 ## API
 
 The service exposes OpenAPI documentation at `/docs`.
+
+> **Deployment note:** the portfolio MVP does not implement authentication. Run it only in a controlled environment until authenticated upload and history access are added.
 
 | Method | Path | Purpose |
 |---|---|---|
