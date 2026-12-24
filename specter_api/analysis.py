@@ -4,43 +4,43 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 from collections import Counter
 from typing import Any
 
-MAX_IOCS = 100
-MAX_IOC_LENGTH = 2048
-URL_PATTERN = re.compile(
-    rb"https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{1,2048}", re.IGNORECASE
-)
-IP_PATTERN = re.compile(rb"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])")
+from specter_api.filetypes import classify
+from specter_api.indicators import MAX_IOC_LENGTH, MAX_IOCS, extract_indicators
+from specter_api.rules import HIGH_THRESHOLD, MEDIUM_THRESHOLD
+from specter_api.scanning import SCAN_WINDOW, build_views
+from specter_api.scoring import capabilities, find_rules, score, suspicious_terms
+
+__all__ = ["MAX_IOCS", "MAX_IOC_LENGTH", "analyze_static_bytes"]
 
 
 def analyze_static_bytes(data: bytes, filename: str) -> dict[str, Any]:
     """Inspect bytes in memory without execution, persistence, or network access."""
-    decoded = data.decode("latin-1", errors="ignore")
-    iocs = _extract_iocs(data)
-    suspicious_terms = [
-        term
-        for term in ("powershell.exe", "virtualalloc", "createprocess", "cmd.exe")
-        if term in decoded.lower()
-    ]
-    risk_score = min(100, 15 * len(iocs) + 20 * len(suspicious_terms) + (15 if _entropy(data) > 7.2 else 0))
+    file_class = classify(data, filename)
+    entropy = _entropy(data)
+    views = build_views(data)
+    indicators = extract_indicators(views)
+    findings = find_rules(views, file_class, indicators.reported)
+    card = score(file_class, filename, findings, indicators.reported, entropy, len(data))
+    risk_score = card.total
     return {
         "filename": filename,
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),
-        "file_type": "windows_pe_candidate" if data.startswith(b"MZ") else "unknown_binary",
-        "entropy": round(_entropy(data), 3),
-        "iocs": iocs,
-        "suspicious_terms": suspicious_terms,
-        "mitre_mappings": (
-            [{"technique_id": "T1059.001", "technique_name": "PowerShell"}]
-            if "powershell.exe" in suspicious_terms
-            else []
-        ),
+        "file_type": file_class.file_type,
+        "file_details": file_class.as_dict(),
+        "entropy": round(entropy, 3),
+        "iocs": [indicator.as_dict() for indicator in indicators.reported],
+        "iocs_truncated": indicators.truncated,
+        "ignored_version_strings": indicators.ignored_version_strings,
+        "suspicious_terms": suspicious_terms(findings),
+        "capabilities": capabilities(findings),
+        "mitre_mappings": list(card.techniques.values()),
         "risk_score": risk_score,
-        "severity": "high" if risk_score >= 60 else "medium" if risk_score >= 30 else "low",
+        "score_breakdown": card.breakdown,
+        "severity": severity(risk_score),
         "safety": {
             "static_analysis_only": True,
             "sample_execution_performed": False,
@@ -50,28 +50,15 @@ def analyze_static_bytes(data: bytes, filename: str) -> dict[str, Any]:
     }
 
 
-def _extract_iocs(data: bytes) -> list[dict[str, str]]:
-    iocs: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for ioc_type, pattern, encoding in (
-        ("url", URL_PATTERN, "latin-1"),
-        ("ip", IP_PATTERN, "ascii"),
-    ):
-        for match in pattern.finditer(data):
-            value = match.group(0)[:MAX_IOC_LENGTH].decode(encoding)
-            key = (ioc_type, value)
-            if key in seen:
-                continue
-            seen.add(key)
-            iocs.append({"type": ioc_type, "value": value})
-            if len(iocs) >= MAX_IOCS:
-                return iocs
-    return iocs
+def severity(risk_score: int) -> str:
+    return "high" if risk_score >= HIGH_THRESHOLD else "medium" if risk_score >= MEDIUM_THRESHOLD else "low"
 
 
 def _entropy(data: bytes) -> float:
     if not data:
         return 0.0
-    counts = Counter(data)
+    counts: Counter[int] = Counter()
+    for start in range(0, len(data), SCAN_WINDOW):
+        counts.update(data[start : start + SCAN_WINDOW])
     length = len(data)
     return -sum((count / length) * math.log2(count / length) for count in counts.values())

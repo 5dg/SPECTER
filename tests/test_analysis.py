@@ -17,11 +17,29 @@ def test_static_analysis_extracts_metadata_iocs_and_non_execution_safety_markers
     assert result["file_type"] == "windows_pe_candidate"
     assert result["sha256"] == "200387b554f4571cc95ddf9287cebe082136eab13eef9ea86938125e78b34b6b"
     assert result["iocs"] == [
-        {"type": "url", "value": "https://example.invalid/path"},
-        {"type": "ip", "value": "198.51.100.8"},
+        {
+            "type": "url",
+            "value": "https://example.invalid/path",
+            "confidence": "high",
+            "context": "public_name",
+            "encoding": "single-byte",
+        },
+        {
+            "type": "ip",
+            "value": "198.51.100.8",
+            "confidence": "low",
+            "context": "private_or_reserved",
+            "encoding": "single-byte",
+        },
     ]
     assert result["mitre_mappings"] == [
-        {"technique_id": "T1059.001", "technique_name": "PowerShell"}
+        {
+            "technique_id": "T1059.001",
+            "technique_name": "PowerShell",
+            "confidence": "low",
+            "basis": ["powershell_program"],
+            "evidence": ["powershell.exe"],
+        }
     ]
     assert result["safety"] == {
         "static_analysis_only": True,
