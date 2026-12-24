@@ -1,16 +1,26 @@
 """SPECTER: safe, static artifact triage for defensive research."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, status
 
-from specter_api.analysis import analyze_static_bytes
+from specter_api.workers import AnalysisUnavailable, analyze_in_worker, shut_down_workers
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    shut_down_workers()
+
 
 app = FastAPI(
     title="SPECTER",
     version="0.1.0",
     description="A non-executing static artifact-triage and threat-intelligence API.",
+    lifespan=lifespan,
 )
 MAX_SAMPLE_BYTES = 5 * 1024 * 1024
 MAX_ANALYSES = 100
@@ -53,7 +63,10 @@ async def analyze(request: Request) -> dict:
         raise HTTPException(status_code=422, detail="A non-empty raw sample body is required.")
 
     filename = request.headers.get("x-specter-filename", "unnamed-artifact")
-    analysis = analyze_static_bytes(data, filename=filename[:255])
+    try:
+        analysis = await analyze_in_worker(data, filename[:255])
+    except AnalysisUnavailable:
+        raise HTTPException(status_code=503, detail="The analysis worker stopped. Submit the sample again.") from None
     analysis["id"] = str(uuid4())
     analysis["analyzed_at"] = datetime.now(UTC).isoformat()
     analyses.insert(0, analysis)
