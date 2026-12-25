@@ -1,5 +1,6 @@
 import asyncio
 import os
+from multiprocessing.connection import wait
 
 import httpx
 from fastapi.testclient import TestClient
@@ -24,9 +25,9 @@ def test_workers_stop_with_the_application():
         assert client.post("/api/analyze", content=b"fixture").status_code == 201
         processes = list(workers._pool._processes.values())
 
+    assert processes
     for process in processes:
-        process.join(timeout=10)
-    assert processes and not any(process.is_alive() for process in processes)
+        assert wait([process.sentinel], timeout=10)
 
 
 def test_other_requests_are_answered_while_a_large_sample_is_analyzed():
